@@ -200,33 +200,137 @@ W drugiej części skrypt symuluje pełną dobę pracy usługi z wieczornym piki
 ```python
 import numpy as np
 from scipy.optimize import minimize
-import matplotlib.pyplot as plt
-from matplotlib.gridspec import GridSpec
-from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
-```
 
-*Pełny kod skryptu znajduje się w pliku [eksperyment_chmura.py](file:///home/antigravity/kravchenko-anton/tichon-project/eksperyment_chmura.py) oraz w notatniku [optymalizacja_zasobow_chmury.ipynb](file:///home/antigravity/kravchenko-anton/tichon-project/optymalizacja_zasobow_chmury.ipynb).*
+# Parametry modelu mikroserwisu z pamięcią podręczną i stawki chmurowe 8:1
+W0, A_CACHE, ALPHA = 0.012, 0.24, 1.0
+P_C, P_M = 0.040, 0.005
+LAMBDA_0, T_SLA, GAMMA = 150.0, 0.030, 0.50
+
+# ----------------------------- MODEL MATEMATYCZNY -----------------------------
+def work(m):
+    return W0 + A_CACHE / (m ** ALPHA)
+
+def latency(c, m, lam):
+    w = np.asarray(work(m), dtype=float)
+    denom = np.asarray(c, dtype=float) - lam * w
+    out = np.full(np.broadcast_shapes(w.shape, denom.shape), np.nan, dtype=float)
+    np.divide(w, denom, out=out, where=(denom > 1e-9))
+    return out if out.ndim > 0 else float(out)
+
+def cost_hourly(c, m):
+    return P_C * c + P_M * m
+
+def objective_J(c, m, lam, gamma=GAMMA):
+    return gamma * latency(c, m, lam) + cost_hourly(c, m)
+
+def grad_hess_J(c, m, lam, gamma=GAMMA):
+    w = work(m)
+    wp = -ALPHA * A_CACHE / (m ** (ALPHA + 1.0))
+    wpp = ALPHA * (ALPHA + 1.0) * A_CACHE / (m ** (ALPHA + 2.0))
+    d = c - lam * w
+    grad = np.array([gamma * (-w / d**2) + P_C, gamma * (c * wp / d**2) + P_M])
+    hess = gamma / d**3 * np.array([
+        [2.0 * w, -wp * (c + lam * w)],
+        [-wp * (c + lam * w), c * wpp * d + 2.0 * lam * c * wp**2],
+    ])
+    return grad, hess
+
+def solve_lagrange_sla(lam, t_sla=T_SLA):
+    rate = lam + 1.0 / t_sla
+    m_s = ((ALPHA * A_CACHE * P_C / P_M) * rate) ** (1.0 / (ALPHA + 1.0))
+    w_s = work(m_s)
+    c_s = rate * w_s
+    return c_s, m_s, cost_hourly(c_s, m_s), P_C * w_s / (t_sla ** 2)
+
+def solve_unconstrained_J(lam, gamma=GAMMA):
+    c0, m0, _, _ = solve_lagrange_sla(lam, T_SLA)
+    fun = lambda x: 1e9 if (x[1] <= 0.1 or x[0] <= lam * work(x[1]) + 1e-4) else float(objective_J(x[0], x[1], lam, gamma))
+    jac = lambda x: np.zeros(2) if (x[1] <= 0.1 or x[0] <= lam * work(x[1]) + 1e-4) else grad_hess_J(x[0], x[1], lam, gamma)[0]
+    res = minimize(fun, [c0 * 1.25, m0], jac=jac, method="BFGS", options={"gtol": 1e-11})
+    return res.x[0], res.x[1], res.fun
+
+# ----------------------------- OBLICZENIA I SYMULACJA -----------------------------
+c_unc, m_unc, j_unc = solve_unconstrained_J(LAMBDA_0, GAMMA)
+grad_unc, hess_unc = grad_hess_J(c_unc, m_unc, LAMBDA_0, GAMMA)
+delta1, delta2 = hess_unc[0, 0], np.linalg.det(hess_unc)
+t_unc, k_unc = float(latency(c_unc, m_unc, LAMBDA_0)), float(cost_hourly(c_unc, m_unc))
+
+c_sla, m_sla, k_sla, mu_sla = solve_lagrange_sla(LAMBDA_0, T_SLA)
+res_slsqp = minimize(
+    lambda x: cost_hourly(x[0], x[1]), x0=[c_sla * 1.3, m_sla * 1.2],
+    bounds=[(0.5, 100.0), (0.5, 200.0)], method="SLSQP", options={"ftol": 1e-12},
+    constraints={"type": "ineq", "fun": lambda x: T_SLA - float(latency(x[0], x[1], LAMBDA_0))
+                 if x[0] > LAMBDA_0 * work(x[1]) + 1e-5 else -1e3},
+)
+
+t_grid = np.geomspace(0.005, 0.120, 200)
+_, _, pareto_k, pareto_mu = solve_lagrange_sla(LAMBDA_0, t_grid)
+
+hours = np.linspace(0, 24, 289)
+dt_h = hours[1] - hours[0]
+lam_trace = np.clip(
+    145.0 - 95.0 * np.cos(2 * np.pi * (hours - 3.5) / 24.0)
+    + 35.0 * np.exp(-0.5 * ((hours - 13.0) / 2.2) ** 2)
+    + 215.0 * np.exp(-0.5 * ((hours - 20.0) / 0.65) ** 2), 35.0, None
+)
+
+c_2d, m_2d, k_2d, _ = solve_lagrange_sla(lam_trace, T_SLA)
+t_2d = latency(c_2d, m_2d, lam_trace)
+idx_peak = int(np.argmax(lam_trace))
+c_stat, m_stat = np.full_like(hours, c_2d[idx_peak]), np.full_like(hours, m_2d[idx_peak])
+
+M_LOW, M_HIGH = 6.0, 32.0
+c_hpa_low = (lam_trace + 1.0 / T_SLA) * work(M_LOW)
+c_hpa_high = (lam_trace + 1.0 / T_SLA) * work(M_HIGH)
+
+split_cost = lambda c_arr, m_arr: (float(np.trapezoid(P_C * c_arr, hours)),
+                                   float(np.trapezoid(P_M * np.broadcast_to(m_arr, hours.shape), hours)))
+cpu_2d, ram_2d = split_cost(c_2d, m_2d)
+cpu_stat, ram_stat = split_cost(c_stat, m_stat)
+cpu_low, ram_low = split_cost(c_hpa_low, M_LOW)
+cpu_high, ram_high = split_cost(c_hpa_high, M_HIGH)
+daily_2d, daily_stat = cpu_2d + ram_2d, cpu_stat + ram_stat
+daily_low, daily_high = cpu_low + ram_low, cpu_high + ram_high
+slack_stat = float(np.mean((c_stat - c_2d) / c_stat)) * 100.0
+
+lag = 3
+c_lag = 1.05 * np.concatenate([np.full(lag, c_2d[0]), c_2d[:-lag]])
+m_lag = np.concatenate([np.full(lag, m_2d[0]), m_2d[:-lag]])
+t_lag = latency(c_lag, m_lag, lam_trace)
+t_lag_ms = np.where(np.isfinite(t_lag), np.minimum(t_lag * 1000.0, 220.0), 220.0)
+sla_viol_min = int(np.sum(t_lag_ms > T_SLA * 1000.0) * (dt_h * 60))
+
+print(f"1. Minimum bezwarunkowe J(c, m) przy lambda = {LAMBDA_0:.0f} RPS, gamma = {GAMMA}")
+print(f"   c* = {c_unc:.4f} vCPU, m* = {m_unc:.4f} GB, T* = {t_unc*1000:.2f} ms, K* = ${k_unc:.4f}/h")
+print(f"   ||grad J(c*, m*)|| = {np.linalg.norm(grad_unc):.2e} | Minory: Delta_1 = {delta1:.5f} > 0, Delta_2 = {delta2:.7f} > 0")
+print(f"\n2. Minimum warunkowe Lagrange'a dla SLA = {T_SLA*1000:.0f} ms")
+print(f"   Analitycznie: c* = {c_sla:.4f} vCPU, m* = {m_sla:.4f} GB, K* = ${k_sla:.4f}/h | rho* = {LAMBDA_0*work(m_sla)/c_sla:.1%}")
+print(f"   Numerycznie SLSQP: blad = {np.hypot(c_sla-res_slsqp.x[0], m_sla-res_slsqp.x[1]):.2e} | mu* = ${mu_sla/1000:.5f}/(h*ms)")
+print(f"\n3. Symulacja dobowa dla ruchu od {lam_trace.min():.0f} do {lam_trace.max():.0f} RPS")
+print(f"   Statyczny pod szczyt: ${daily_stat:.2f}/dobe | CPU ${cpu_stat:.2f}, RAM ${ram_stat:.2f}, zapas CPU {slack_stat:.1f}%")
+print(f"   1D HPA RAM = {M_LOW:.0f} GB:   ${daily_low:.2f}/dobe | CPU ${cpu_low:.2f}, RAM ${ram_low:.2f}, +{(daily_low/daily_2d-1)*100:.1f}% vs 2D")
+print(f"   1D HPA RAM = {M_HIGH:.0f} GB:  ${daily_high:.2f}/dobe | CPU ${cpu_high:.2f}, RAM ${ram_high:.2f}, +{(daily_high/daily_2d-1)*100:.1f}% vs 2D")
+print(f"   Optymalizacja 2D:     ${daily_2d:.2f}/dobe | CPU ${cpu_2d:.2f}, RAM ${ram_2d:.2f}, oszczednosc {(1-daily_2d/daily_stat)*100:.1f}%")
+print(f"   Kontrola lag 15 min:  przekroczenie SLA przez {sla_viol_min} min/dobe, szczyt T = {np.max(t_lag_ms):.1f} ms")
+```
 
 **Wynik uruchomienia skryptu:**
 
 ```text
 1. Minimum bezwarunkowe J(c, m) przy lambda = 150 RPS, gamma = 0.5
    c* = 4.3406 vCPU, m* = 18.1869 GB, T* = 44.90 ms, K* = $0.2646/h
-   ||grad J(c*, m*)|| = 2.47e-12
-   Minory Sylvestera: Delta_1 = 0.14255 > 0, Delta_2 = 0.0000771 > 0
+   ||grad J(c*, m*)|| = 2.47e-12 | Minory: Delta_1 = 0.14255 > 0, Delta_2 = 0.0000771 > 0
 
 2. Minimum warunkowe Lagrange'a dla SLA = 30 ms
-   Analitycznie: c* = 4.5452 vCPU, m* = 18.7617 GB, K* = $0.2756/h
-   Numerycznie SLSQP: c = 4.5452 vCPU, m = 18.7617 GB, roznica = 5.93e-07
-   Mnoznik Lagrange'a: mu* = $0.00110/(h*ms), czyli $1.102/(h*s)
-   Wykorzystanie CPU w optimum: rho* = 81.8%
+   Analitycznie: c* = 4.5452 vCPU, m* = 18.7617 GB, K* = $0.2756/h | rho* = 81.8%
+   Numerycznie SLSQP: blad = 5.93e-07 | mu* = $0.00110/(h*ms)
 
 3. Symulacja dobowa dla ruchu od 50 do 397 RPS
-   Statyczny przydzial pod szczyt: $11.85/dobe | CPU: $8.40, RAM: $3.45, zapas CPU: 45.2%
-   1D HPA przy RAM = 6 GB:       $10.75/dobe | CPU: $10.03, RAM: $0.72, +55.8% vs 2D
-   1D HPA przy RAM = 32 GB:      $7.60/dobe | CPU: $3.76, RAM: $3.84, +10.2% vs 2D
-   Dynamiczna optymalizacja 2D:    $6.90/dobe | CPU: $4.61, RAM: $2.29, oszczednosc 41.8%
-   Kontrola z opoznieniem 15 min:  przekroczenie SLA przez 70 min/dobe, szczyt T = 168.9 ms
+   Statyczny pod szczyt: $11.85/dobe | CPU $8.40, RAM $3.45, zapas CPU 45.2%
+   1D HPA RAM = 6 GB:   $10.75/dobe | CPU $10.03, RAM $0.72, +55.8% vs 2D
+   1D HPA RAM = 32 GB:  $7.60/dobe | CPU $3.76, RAM $3.84, +10.2% vs 2D
+   Optymalizacja 2D:     $6.90/dobe | CPU $4.61, RAM $2.29, oszczednosc 41.8%
+   Kontrola lag 15 min:  przekroczenie SLA przez 70 min/dobe, szczyt T = 168.9 ms
 ```
 
 ![Analiza matematyczna optymalizacji zasobów chmury](wykres_analiza_2d.png)
