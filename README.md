@@ -2,15 +2,15 @@
 
 **Autor:** Anton Kravchenko
 
-Opracowanie akademickie i eksperyment obliczeniowy w języku Python analizujące dynamiczną alokację dwóch niezależnych zasobów chmury (**CPU** $c$ i **RAM / cache** $m$) w warunkach zmiennego obciążenia $\lambda(t)$ za pomocą rachunku różniczkowego wielu zmiennych (gradient, macierz Hessego, kryterium Sylvestera, metoda mnożników Lagrange'a) oraz optymalności w sensie Pareto.
+Opracowanie akademickie oraz eksperyment obliczeniowy w języku Python analizujące dynamiczną alokację mocy obliczeniowej CPU $c$ i pamięci operacyjnej RAM $m$ pod zmiennym obciążeniem $\lambda(t)$ z wykorzystaniem gradientu, macierzy Hessego, kryterium Sylvestera, metody mnożników Lagrange'a oraz optymalności w sensie Pareto.
 
 ## Zawartość repozytorium
 
-- [`optymalizacja_zasobow_chmury.pdf`](optymalizacja_zasobow_chmury.pdf) — gotowa praca w formacie PDF (A4, 15 stron, pełne wzory, kod i wizualizacja).
-- [`optymalizacja_zasobow_chmury.ipynb`](optymalizacja_zasobow_chmury.ipynb) — kompletny notatnik Jupyter z treścią rozprawki, kodem i wynikami.
-- [`rozprawka_chmura.md`](rozprawka_chmura.md) — pełna treść opracowania w formacie Markdown.
-- [`eksperyment_chmura.py`](eksperyment_chmura.py) — samodzielny skrypt Python (`numpy`, `scipy`, `matplotlib`) realizujący weryfikację analityczną, optymalizację numeryczną SLSQP/BFGS, symulację dobową i generację wykresu.
-- [`wynik_chmura.png`](wynik_chmura.png) — 9-panelowa wizualizacja wyników eksperymentu.
+- [`optymalizacja_zasobow_chmury.pdf`](optymalizacja_zasobow_chmury.pdf): gotowa praca w formacie PDF ze wzorami, pełnym kodem i wykresami.
+- [`optymalizacja_zasobow_chmury.ipynb`](optymalizacja_zasobow_chmury.ipynb): kompletny notatnik Jupyter z treścią, kodem i wynikami.
+- [`rozprawka_chmura.md`](rozprawka_chmura.md): pełna treść opracowania w formacie Markdown.
+- [`eksperyment_chmura.py`](eksperyment_chmura.py): samodzielny skrypt Python wykonujący obliczenia analityczne, optymalizację numeryczną i symulację dobową.
+- [`wykres_analiza_2d.png`](wykres_analiza_2d.png) oraz [`wykres_symulacja_24h.png`](wykres_symulacja_24h.png): wykresy z części matematycznej i symulacji dobowej.
 
 ## Uruchomienie eksperymentu
 
@@ -19,4 +19,6 @@ pip install numpy scipy matplotlib
 python3 eksperyment_chmura.py
 ```
 
-![Wyniki eksperymentu dynamicznej optymalizacji zasobów chmury](wynik_chmura.png)
+![Analiza matematyczna optymalizacji zasobów chmury](wykres_analiza_2d.png)
+
+![Symulacja dobowa obciążenia i porównanie strategii](wykres_symulacja_24h.png)
